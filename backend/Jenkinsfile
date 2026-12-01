@@ -88,6 +88,9 @@ pipeline {
         stage('Deploy MySQL') {
             steps {
                 sh '''
+                    set -e
+                    set +x
+
                     docker network inspect devops-network >/dev/null 2>&1 || docker network create devops-network
 
                     docker volume create devops-mysql-data
@@ -99,21 +102,31 @@ pipeline {
                             --name mysql \
                             --network devops-network \
                             -e MYSQL_ROOT_PASSWORD=root \
-                            -e MYSQL_DATABASE=test_db \
-                            -e MYSQL_USER=devops \
-                            -e MYSQL_PASSWORD=devops123 \
                             -v devops-mysql-data:/var/lib/mysql \
                             "$MYSQL_IMAGE"
                     fi
 
                     for i in $(seq 1 60); do
-                        if docker exec mysql mysql \
-                            -h 127.0.0.1 \
-                            -u devops -pdevops123 \
-                            test_db -e "SELECT 1" >/dev/null 2>&1; then
-                            echo "MySQL is ready"
-                            exit 0
+
+                        if docker exec mysql mysql -u root -proot -e "SELECT 1" >/dev/null 2>&1; then
+
+                            docker exec mysql mysql -u root -proot -e "
+                                CREATE DATABASE IF NOT EXISTS test_db;
+                                CREATE USER IF NOT EXISTS 'devops'@'%' IDENTIFIED BY 'devops123';
+                                GRANT ALL PRIVILEGES ON test_db.* TO 'devops'@'%';
+                                FLUSH PRIVILEGES;
+                            "
+
+                            if docker exec mysql mysql \
+                                -h 127.0.0.1 \
+                                -u devops -pdevops123 \
+                                test_db -e "SELECT 1"; then
+
+                                echo "MySQL is ready"
+                                exit 0
+                            fi
                         fi
+
                         sleep 2
                     done
 
@@ -158,6 +171,8 @@ pipeline {
         stage('Deploy Backend') {
             steps {
                 sh '''
+                    set +x
+
                     docker run -d \
                         --name backend-app \
                         --network devops-network \
@@ -175,15 +190,21 @@ pipeline {
             steps {
                 sh '''
                     for i in $(seq 1 60); do
+
                         if [ "$(docker inspect -f '{{.State.Running}}' backend-app)" != "true" ]; then
                             docker logs backend-app
                             exit 1
                         fi
 
                         if docker logs backend-app 2>&1 | grep -q "Started .* in "; then
+
                             test "$(docker inspect -f '{{.State.Running}}' mysql)" = "true"
+
+                            echo "Deployment successful"
+
                             docker ps
                             docker logs backend-app
+
                             exit 0
                         fi
 
