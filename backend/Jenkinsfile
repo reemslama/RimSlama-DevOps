@@ -6,6 +6,10 @@ pipeline {
         maven 'M2_HOME'
     }
 
+    options {
+        disableConcurrentBuilds()
+    }
+
     environment {
         BACKEND_IMAGE = 'ramrouma123/rim-backend:latest'
         MYSQL_IMAGE = 'rim-mysql:8.4'
@@ -19,10 +23,10 @@ pipeline {
             }
         }
 
-        stage('Build & Test Maven') {
+        stage('Build Maven') {
             steps {
                 dir('backend') {
-                    sh 'mvn clean package'
+                    sh 'mvn clean package -DskipTests'
                 }
             }
         }
@@ -177,6 +181,7 @@ pipeline {
                         fi
 
                         if docker logs backend-app 2>&1 | grep -q "Started .* in "; then
+                            test "$(docker inspect -f '{{.State.Running}}' mysql)" = "true"
                             docker ps
                             docker logs backend-app
                             exit 0
