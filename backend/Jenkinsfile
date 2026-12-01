@@ -6,17 +6,23 @@ pipeline {
         maven 'M2_HOME'
     }
 
+    environment {
+        BACKEND_IMAGE = 'ramrouma123/rim-backend:latest'
+        MYSQL_IMAGE = 'rim-mysql:8.4'
+    }
+
     stages {
+
         stage('Checkout Git') {
             steps {
                 checkout scm
             }
         }
 
-        stage('Build Backend') {
+        stage('Build & Test Maven') {
             steps {
                 dir('backend') {
-                    sh 'mvn clean package -DskipTests'
+                    sh 'mvn clean package'
                 }
             }
         }
@@ -24,7 +30,8 @@ pipeline {
         stage('Docker Build') {
             steps {
                 dir('backend') {
-                    sh 'docker build -t ramrouma123/rim-backend:latest .'
+                    sh 'docker build -t backend-app:latest .'
+                    sh 'docker tag backend-app:latest $BACKEND_IMAGE'
                 }
             }
         }
@@ -43,7 +50,7 @@ pipeline {
                         trap 'rm -rf "$DOCKER_CONFIG"' EXIT
 
                         printf '%s' "$DOCKER_TOKEN" | docker login -u "$DOCKER_USER" --password-stdin
-                        docker push ramrouma123/rim-backend:latest
+                        docker push "$BACKEND_IMAGE"
                         docker logout
                     '''
                 }
@@ -66,11 +73,121 @@ pipeline {
 
                             printf '%s' "$DOCKER_TOKEN" | docker login dhi.io -u "$DOCKER_USER" --password-stdin
                             docker pull dhi.io/mysql:8.4
-                            docker build -t rim-mysql:8.4 .
+                            docker build -t "$MYSQL_IMAGE" .
                             docker logout dhi.io
                         '''
                     }
                 }
+            }
+        }
+
+        stage('Deploy MySQL') {
+            steps {
+                sh '''
+                    docker network inspect devops-network >/dev/null 2>&1 || docker network create devops-network
+
+                    docker volume create devops-mysql-data
+
+                    if docker container inspect mysql >/dev/null 2>&1; then
+                        docker start mysql
+                    else
+                        docker run -d \
+                            --name mysql \
+                            --network devops-network \
+                            -e MYSQL_ROOT_PASSWORD=root \
+                            -e MYSQL_DATABASE=test_db \
+                            -e MYSQL_USER=devops \
+                            -e MYSQL_PASSWORD=devops123 \
+                            -v devops-mysql-data:/var/lib/mysql \
+                            "$MYSQL_IMAGE"
+                    fi
+
+                    for i in $(seq 1 60); do
+                        if docker exec mysql mysql \
+                            -h 127.0.0.1 \
+                            -u devops -pdevops123 \
+                            test_db -e "SELECT 1" >/dev/null 2>&1; then
+                            echo "MySQL is ready"
+                            exit 0
+                        fi
+                        sleep 2
+                    done
+
+                    docker logs mysql
+                    exit 1
+                '''
+            }
+        }
+
+        stage('Remove Old Backend') {
+            steps {
+                sh '''
+                    if docker container inspect backend-app >/dev/null 2>&1; then
+                        docker stop backend-app
+                        docker rm backend-app
+                    fi
+                '''
+            }
+        }
+
+        stage('Docker Pull Backend') {
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub-credentials',
+                    usernameVariable: 'DOCKER_USER',
+                    passwordVariable: 'DOCKER_TOKEN'
+                )]) {
+                    sh '''
+                        set -e
+                        set +x
+                        export DOCKER_CONFIG="$(mktemp -d)"
+                        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+
+                        printf '%s' "$DOCKER_TOKEN" | docker login -u "$DOCKER_USER" --password-stdin
+                        docker pull "$BACKEND_IMAGE"
+                        docker logout
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy Backend') {
+            steps {
+                sh '''
+                    docker run -d \
+                        --name backend-app \
+                        --network devops-network \
+                        -p 8081:8080 \
+                        -e SERVER_PORT=8080 \
+                        -e SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/test_db \
+                        -e SPRING_DATASOURCE_USERNAME=devops \
+                        -e SPRING_DATASOURCE_PASSWORD=devops123 \
+                        "$BACKEND_IMAGE"
+                '''
+            }
+        }
+
+        stage('Verification & Logs') {
+            steps {
+                sh '''
+                    for i in $(seq 1 60); do
+                        if [ "$(docker inspect -f '{{.State.Running}}' backend-app)" != "true" ]; then
+                            docker logs backend-app
+                            exit 1
+                        fi
+
+                        if docker logs backend-app 2>&1 | grep -q "Started .* in "; then
+                            docker ps
+                            docker logs backend-app
+                            exit 0
+                        fi
+
+                        sleep 2
+                    done
+
+                    docker logs backend-app
+                    exit 1
+                '''
             }
         }
     }
