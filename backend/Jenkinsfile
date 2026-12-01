@@ -50,9 +50,27 @@ pipeline {
             }
         }
 
-        stage('Docker Pull MySQL') {
+        stage('Docker Build MySQL') {
             steps {
-               sh 'docker pull dhi.io/mysql:8.4'
+                dir('mysql') {
+                    withCredentials([usernamePassword(
+                        credentialsId: 'dockerhub-credentials',
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_TOKEN'
+                    )]) {
+                        sh '''
+                            set -e
+                            set +x
+                            export DOCKER_CONFIG="$(mktemp -d)"
+                            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+
+                            printf '%s' "$DOCKER_TOKEN" | docker login dhi.io -u "$DOCKER_USER" --password-stdin
+                            docker pull dhi.io/mysql:8.4
+                            docker build -t rim-mysql:8.4 .
+                            docker logout dhi.io
+                        '''
+                    }
+                }
             }
         }
     }
