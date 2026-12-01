@@ -20,5 +20,40 @@ pipeline {
                 }
             }
         }
+
+        stage('Docker Build') {
+            steps {
+                dir('backend') {
+                    sh 'docker build -t ramrouma123/rim-backend:latest .'
+                }
+            }
+        }
+
+        stage('Docker Push Backend') {
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub-credentials',
+                    usernameVariable: 'DOCKER_USER',
+                    passwordVariable: 'DOCKER_TOKEN'
+                )]) {
+                    sh '''
+                        set -e
+                        set +x
+                        export DOCKER_CONFIG="$(mktemp -d)"
+                        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+
+                        printf '%s' "$DOCKER_TOKEN" | docker login -u "$DOCKER_USER" --password-stdin
+                        docker push ramrouma123/rim-backend:latest
+                        docker logout
+                    '''
+                }
+            }
+        }
+
+        stage('Docker Pull MySQL') {
+            steps {
+                sh 'docker pull mysql:8.0'
+            }
+        }
     }
 }
