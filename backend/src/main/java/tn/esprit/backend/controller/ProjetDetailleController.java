@@ -14,7 +14,7 @@ import java.util.List;
 @RestController
 @RequestMapping("/projet-detaille")
 @AllArgsConstructor
-@CrossOrigin("*")
+
 public class ProjetDetailleController {
 
     private final IProjetDetailleService projetDetailleService;
