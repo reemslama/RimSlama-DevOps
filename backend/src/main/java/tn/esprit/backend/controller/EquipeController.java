@@ -1,8 +1,12 @@
 package tn.esprit.backend.controller;
 
 import lombok.AllArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import tn.esprit.backend.dto.EquipeDTO;
 import tn.esprit.backend.entity.Equipe;
+import tn.esprit.backend.mapper.EquipeMapper;
 import tn.esprit.backend.service.IEquipeService;
 
 import java.util.List;
@@ -13,15 +17,31 @@ import java.util.List;
 @CrossOrigin("*")
 public class EquipeController {
 
-    IEquipeService equipeService;
+    private final IEquipeService equipeService;
 
     @PostMapping("/add")
-    public Equipe addEquipe(@RequestBody Equipe equipe) {
+    public Equipe addEquipe(@RequestBody EquipeDTO dto) {
+        Equipe equipe = EquipeMapper.toEntity(dto);
         return equipeService.addEquipe(equipe);
     }
 
     @PutMapping("/update")
-    public Equipe updateEquipe(@RequestBody Equipe equipe) {
+    public Equipe updateEquipe(@RequestBody EquipeDTO dto) {
+
+        if (dto.getId() == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "ID obligatoire");
+        }
+
+        Equipe equipe = equipeService.getEquipeById(dto.getId());
+
+        if (equipe == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND, "Equipe introuvable");
+        }
+
+        EquipeMapper.updateEntity(dto, equipe);
+
         return equipeService.updateEquipe(equipe);
     }
 
@@ -41,17 +61,27 @@ public class EquipeController {
     }
 
     @GetMapping("/by-entreprise/{entrepriseId}")
-    public List<Equipe> getEquipesByEntreprise(@PathVariable Long entrepriseId) {
+    public List<Equipe> getEquipesByEntreprise(
+            @PathVariable Long entrepriseId) {
+
         return equipeService.getEquipesByEntreprise(entrepriseId);
     }
 
     @PutMapping("/assign-entreprise/{equipeId}/{entrepriseId}")
-    public Equipe assignEquipeToEntreprise(@PathVariable Long equipeId, @PathVariable Long entrepriseId) {
-        return equipeService.assignEquipeToEntreprise(equipeId, entrepriseId);
+    public Equipe assignEquipeToEntreprise(
+            @PathVariable Long equipeId,
+            @PathVariable Long entrepriseId) {
+
+        return equipeService.assignEquipeToEntreprise(
+                equipeId, entrepriseId);
     }
 
     @PutMapping("/assign-projet/{equipeId}/{projetId}")
-    public Equipe assignEquipeToProjet(@PathVariable Long equipeId, @PathVariable Long projetId) {
-        return equipeService.assignEquipeToProjet(equipeId, projetId);
+    public Equipe assignEquipeToProjet(
+            @PathVariable Long equipeId,
+            @PathVariable Long projetId) {
+
+        return equipeService.assignEquipeToProjet(
+                equipeId, projetId);
     }
 }

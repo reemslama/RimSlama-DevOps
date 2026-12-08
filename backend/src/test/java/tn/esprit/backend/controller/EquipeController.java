@@ -5,7 +5,11 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import tn.esprit.backend.dto.EquipeDTO;
 import tn.esprit.backend.entity.Equipe;
+import tn.esprit.backend.entity.Entreprise;
 import tn.esprit.backend.service.IEquipeService;
 
 import java.util.List;
@@ -24,18 +28,74 @@ class EquipeControllerTest {
 
     @Test
     void testAddEquipe() {
-        Equipe equipe = mock(Equipe.class);
-        when(equipeService.addEquipe(equipe)).thenReturn(equipe);
+        EquipeDTO dto = new EquipeDTO();
+        dto.setNom("Equipe DevOps");
+        dto.setSpecialite("DevOps");
 
-        assertEquals(equipe, controller.addEquipe(equipe));
+        when(equipeService.addEquipe(any(Equipe.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        Equipe result = controller.addEquipe(dto);
+
+        assertEquals("Equipe DevOps", result.getNom());
+        assertEquals("DevOps", result.getSpecialite());
+        assertNull(result.getId());
     }
 
     @Test
     void testUpdateEquipe() {
-        Equipe equipe = mock(Equipe.class);
-        when(equipeService.updateEquipe(equipe)).thenReturn(equipe);
+        EquipeDTO dto = new EquipeDTO();
+        dto.setId(1L);
+        dto.setNom("Equipe Software");
+        dto.setSpecialite("Java");
 
-        assertEquals(equipe, controller.updateEquipe(equipe));
+        Entreprise entreprise = new Entreprise();
+
+        Equipe equipe = new Equipe();
+        equipe.setId(1L);
+        equipe.setEntreprise(entreprise);
+
+        when(equipeService.getEquipeById(1L))
+                .thenReturn(equipe);
+
+        when(equipeService.updateEquipe(equipe))
+                .thenReturn(equipe);
+
+        Equipe result = controller.updateEquipe(dto);
+
+        assertEquals(1L, result.getId());
+        assertEquals("Equipe Software", result.getNom());
+        assertEquals("Java", result.getSpecialite());
+        assertSame(entreprise, result.getEntreprise());
+    }
+
+    @Test
+    void testUpdateEquipeWithoutId() {
+        EquipeDTO dto = new EquipeDTO();
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> controller.updateEquipe(dto));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+        verifyNoInteractions(equipeService);
+    }
+
+    @Test
+    void testUpdateEquipeNotFound() {
+        EquipeDTO dto = new EquipeDTO();
+        dto.setId(99L);
+
+        when(equipeService.getEquipeById(99L))
+                .thenReturn(null);
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> controller.updateEquipe(dto));
+
+        assertEquals(HttpStatus.NOT_FOUND, exception.getStatusCode());
+
+        verify(equipeService, never()).updateEquipe(any());
     }
 
     @Test
@@ -47,7 +107,9 @@ class EquipeControllerTest {
     @Test
     void testGetEquipeById() {
         Equipe equipe = mock(Equipe.class);
-        when(equipeService.getEquipeById(1L)).thenReturn(equipe);
+
+        when(equipeService.getEquipeById(1L))
+                .thenReturn(equipe);
 
         assertEquals(equipe, controller.getEquipeById(1L));
     }
@@ -55,7 +117,9 @@ class EquipeControllerTest {
     @Test
     void testGetAllEquipes() {
         List<Equipe> equipes = List.of(mock(Equipe.class));
-        when(equipeService.getAllEquipes()).thenReturn(equipes);
+
+        when(equipeService.getAllEquipes())
+                .thenReturn(equipes);
 
         assertEquals(equipes, controller.getAllEquipes());
     }
@@ -63,6 +127,7 @@ class EquipeControllerTest {
     @Test
     void testGetEquipesByEntreprise() {
         List<Equipe> equipes = List.of(mock(Equipe.class));
+
         when(equipeService.getEquipesByEntreprise(1L))
                 .thenReturn(equipes);
 
@@ -72,6 +137,7 @@ class EquipeControllerTest {
     @Test
     void testAssignEquipeToEntreprise() {
         Equipe equipe = mock(Equipe.class);
+
         when(equipeService.assignEquipeToEntreprise(1L, 2L))
                 .thenReturn(equipe);
 
@@ -82,6 +148,7 @@ class EquipeControllerTest {
     @Test
     void testAssignEquipeToProjet() {
         Equipe equipe = mock(Equipe.class);
+
         when(equipeService.assignEquipeToProjet(1L, 2L))
                 .thenReturn(equipe);
 
