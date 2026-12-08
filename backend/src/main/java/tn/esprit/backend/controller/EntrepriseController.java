@@ -14,39 +14,29 @@ import java.util.List;
 @RestController
 @RequestMapping("/entreprise")
 @AllArgsConstructor
-
 public class EntrepriseController {
 
     private final IEntrepriseService entrepriseService;
 
     @PostMapping("/add")
-    public Entreprise addEntreprise(
-            @RequestBody EntrepriseDTO dto) {
-
+    public Entreprise addEntreprise(@RequestBody EntrepriseDTO dto) {
         Entreprise entreprise = EntrepriseMapper.toEntity(dto);
-
         return entrepriseService.addEntreprise(entreprise);
     }
 
     @PutMapping("/update")
-    public Entreprise updateEntreprise(
-            @RequestBody EntrepriseDTO dto) {
-
+    public Entreprise updateEntreprise(@RequestBody EntrepriseDTO dto) {
         if (dto.getId() == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST, "ID obligatoire");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "ID obligatoire");
         }
 
-        Entreprise entreprise =
-                entrepriseService.getEntrepriseById(dto.getId());
+        Entreprise entreprise = entrepriseService.getEntrepriseById(dto.getId());
 
         if (entreprise == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND, "Entreprise introuvable");
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Entreprise introuvable");
         }
 
         EntrepriseMapper.updateEntity(dto, entreprise);
-
         return entrepriseService.updateEntreprise(entreprise);
     }
 

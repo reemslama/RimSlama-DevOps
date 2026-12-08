@@ -14,40 +14,29 @@ import java.util.List;
 @RestController
 @RequestMapping("/projet-detaille")
 @AllArgsConstructor
-
 public class ProjetDetailleController {
 
     private final IProjetDetailleService projetDetailleService;
 
     @PostMapping("/add")
-    public ProjetDetaille addProjetDetaille(
-            @RequestBody ProjetDetailleDTO dto) {
-
-        ProjetDetaille projetDetaille =
-                ProjetDetailleMapper.toEntity(dto);
-
+    public ProjetDetaille addProjetDetaille(@RequestBody ProjetDetailleDTO dto) {
+        ProjetDetaille projetDetaille = ProjetDetailleMapper.toEntity(dto);
         return projetDetailleService.addProjetDetaille(projetDetaille);
     }
 
     @PutMapping("/update")
-    public ProjetDetaille updateProjetDetaille(
-            @RequestBody ProjetDetailleDTO dto) {
-
+    public ProjetDetaille updateProjetDetaille(@RequestBody ProjetDetailleDTO dto) {
         if (dto.getId() == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST, "ID obligatoire");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "ID obligatoire");
         }
 
-        ProjetDetaille projetDetaille =
-                projetDetailleService.getProjetDetailleById(dto.getId());
+        ProjetDetaille projetDetaille = projetDetailleService.getProjetDetailleById(dto.getId());
 
         if (projetDetaille == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND, "Projet detaille introuvable");
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Projet detaille introuvable");
         }
 
         ProjetDetailleMapper.updateEntity(dto, projetDetaille);
-
         return projetDetailleService.updateProjetDetaille(projetDetaille);
     }
 
@@ -57,9 +46,7 @@ public class ProjetDetailleController {
     }
 
     @GetMapping("/get/{id}")
-    public ProjetDetaille getProjetDetailleById(
-            @PathVariable Long id) {
-
+    public ProjetDetaille getProjetDetailleById(@PathVariable Long id) {
         return projetDetailleService.getProjetDetailleById(id);
     }
 
@@ -69,18 +56,12 @@ public class ProjetDetailleController {
     }
 
     @GetMapping("/by-projet/{projetId}")
-    public List<ProjetDetaille> getProjetDetaillesByProjet(
-            @PathVariable Long projetId) {
-
+    public List<ProjetDetaille> getProjetDetaillesByProjet(@PathVariable Long projetId) {
         return projetDetailleService.getProjetDetaillesByProjet(projetId);
     }
 
     @PutMapping("/assign-projet/{projetDetailleId}/{projetId}")
-    public ProjetDetaille assignProjetDetailleToProjet(
-            @PathVariable Long projetDetailleId,
-            @PathVariable Long projetId) {
-
-        return projetDetailleService.assignProjetDetailleToProjet(
-                projetDetailleId, projetId);
+    public ProjetDetaille assignProjetDetailleToProjet(@PathVariable Long projetDetailleId, @PathVariable Long projetId) {
+        return projetDetailleService.assignProjetDetailleToProjet(projetDetailleId, projetId);
     }
 }
