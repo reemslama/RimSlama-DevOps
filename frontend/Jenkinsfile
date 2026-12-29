@@ -1,10 +1,32 @@
+
 pipeline {
     agent any
 
+    tools {
+        nodejs 'NodeJS'
+    }
+
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+    }
+
+    triggers {
+        githubPush()
+    }
+
+    environment {
+        FRONTEND_IMAGE = 'ramrouma123/rim-frontend'
+    }
+
     stages {
+
         stage('Checkout Git') {
             steps {
                 checkout scm
+                script {
+                    env.IMAGE_TAG = "k8s-${env.BUILD_NUMBER}-${sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()}"
+                }
             }
         }
 
@@ -20,7 +42,7 @@ pipeline {
         stage('Docker Build Frontend') {
             steps {
                 dir('frontend') {
-                    sh 'docker build -t ramrouma123/rim-frontend:latest .'
+                    sh 'docker build -t "$FRONTEND_IMAGE:$IMAGE_TAG" .'
                 }
             }
         }
@@ -33,17 +55,78 @@ pipeline {
                     passwordVariable: 'DOCKER_TOKEN'
                 )]) {
                     sh '''
-                        set -e
+                        set -eu
                         set +x
+
                         export DOCKER_CONFIG="$(mktemp -d)"
                         trap 'rm -rf "$DOCKER_CONFIG"' EXIT
 
-                        printf '%s' "$DOCKER_TOKEN" | docker login -u "$DOCKER_USER" --password-stdin
-                        docker push ramrouma123/rim-frontend:latest
+                        printf '%s' "$DOCKER_TOKEN" |
+                          docker login -u "$DOCKER_USER" --password-stdin
+
+                        docker push "$FRONTEND_IMAGE:$IMAGE_TAG"
+
+                        kubectl apply -f k8s-app/namespace.yaml
+
+                        kubectl create secret generic dockerhub-pull \
+                            --namespace=devops \
+                            --type=kubernetes.io/dockerconfigjson \
+                            --from-file=.dockerconfigjson="$DOCKER_CONFIG/config.json" \
+                            --dry-run=client -o yaml |
+                            kubectl apply -f -
+
                         docker logout
                     '''
                 }
             }
+        }
+
+        stage('Deploy Frontend Kubernetes') {
+            steps {
+                sh '''
+                    set -eu
+
+                    kubectl get service backend-service -n devops
+
+                    TMPDIR_K8S="$(mktemp -d)"
+                    trap 'rm -rf "$TMPDIR_K8S"' EXIT
+
+                    sed \
+                      -e "s|image: rim-frontend:k8s|image: $FRONTEND_IMAGE:$IMAGE_TAG|" \
+                      -e 's/imagePullPolicy: Never/imagePullPolicy: IfNotPresent/' \
+                      k8s-app/frontend/deployment.yaml \
+                      > "$TMPDIR_K8S/frontend.yaml"
+
+                    kubectl patch --local \
+                      -f "$TMPDIR_K8S/frontend.yaml" \
+                      --type=merge \
+                      -p '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"dockerhub-pull"}]}}}}' \
+                      -o yaml > "$TMPDIR_K8S/frontend-final.yaml"
+
+                    kubectl apply \
+                        -f k8s-app/frontend/service.yaml \
+                        -f "$TMPDIR_K8S/frontend-final.yaml"
+
+                    kubectl rollout status deployment/frontend \
+                        -n devops --timeout=300s
+                '''
+            }
+        }
+
+        stage('Verification Kubernetes') {
+            steps {
+                sh 'kubectl get all -n devops'
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'Frontend CI/CD SUCCESS'
+        }
+
+        failure {
+            echo 'Frontend CI/CD FAILURE'
         }
     }
 }

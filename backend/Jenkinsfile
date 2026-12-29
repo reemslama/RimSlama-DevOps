@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -8,11 +9,15 @@ pipeline {
 
     options {
         disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+    }
+
+    triggers {
+        githubPush()
     }
 
     environment {
-        BACKEND_IMAGE = 'ramrouma123/rim-backend:latest'
-        MYSQL_IMAGE = 'rim-mysql:8.4'
+        BACKEND_IMAGE = 'ramrouma123/rim-backend'
     }
 
     stages {
@@ -20,13 +25,59 @@ pipeline {
         stage('Checkout Git') {
             steps {
                 checkout scm
+                script {
+                    env.IMAGE_TAG = "k8s-${env.BUILD_NUMBER}-${sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()}"
+                }
             }
         }
 
         stage('Build Maven') {
             steps {
                 dir('backend') {
-                    sh 'mvn clean package -DskipTests'
+                    sh 'mvn clean compile'
+                }
+            }
+        }
+
+        stage('Tests Unitaires') {
+            steps {
+                dir('backend') {
+                    sh 'mvn test'
+                }
+            }
+        }
+
+        stage('JaCoCo Report') {
+            steps {
+                dir('backend') {
+                    sh 'mvn jacoco:report'
+                }
+            }
+        }
+
+        stage('Qualite du Code - SonarQube') {
+            steps {
+                dir('backend') {
+                    withSonarQubeEnv('SonarQube') {
+                        sh 'mvn sonar:sonar -Dsonar.projectKey=rim-devops-backend'
+                    }
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+            steps {
+                timeout(time: 10, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true,
+                        webhookSecretId: 'sonar-webhook-secret'
+                }
+            }
+        }
+
+        stage('Package Maven') {
+            steps {
+                dir('backend') {
+                    sh 'mvn package -DskipTests'
                 }
             }
         }
@@ -34,13 +85,12 @@ pipeline {
         stage('Docker Build') {
             steps {
                 dir('backend') {
-                    sh 'docker build -t backend-app:latest .'
-                    sh 'docker tag backend-app:latest $BACKEND_IMAGE'
+                    sh 'docker build -t "$BACKEND_IMAGE:$IMAGE_TAG" .'
                 }
             }
         }
 
-        stage('Docker Push Backend') {
+        stage('Docker Push') {
             steps {
                 withCredentials([usernamePassword(
                     credentialsId: 'dockerhub-credentials',
@@ -48,173 +98,109 @@ pipeline {
                     passwordVariable: 'DOCKER_TOKEN'
                 )]) {
                     sh '''
-                        set -e
+                        set -eu
                         set +x
+
                         export DOCKER_CONFIG="$(mktemp -d)"
                         trap 'rm -rf "$DOCKER_CONFIG"' EXIT
 
-                        printf '%s' "$DOCKER_TOKEN" | docker login -u "$DOCKER_USER" --password-stdin
-                        docker push "$BACKEND_IMAGE"
+                        printf '%s' "$DOCKER_TOKEN" |
+                          docker login -u "$DOCKER_USER" --password-stdin
+
+                        docker push "$BACKEND_IMAGE:$IMAGE_TAG"
+
+                        kubectl apply -f k8s-app/namespace.yaml
+
+                        kubectl create secret generic dockerhub-pull \
+                            --namespace=devops \
+                            --type=kubernetes.io/dockerconfigjson \
+                            --from-file=.dockerconfigjson="$DOCKER_CONFIG/config.json" \
+                            --dry-run=client -o yaml |
+                            kubectl apply -f -
+
                         docker logout
                     '''
                 }
             }
         }
 
-        stage('Docker Build MySQL') {
-            steps {
-                dir('mysql') {
-                    withCredentials([usernamePassword(
-                        credentialsId: 'dockerhub-credentials',
-                        usernameVariable: 'DOCKER_USER',
-                        passwordVariable: 'DOCKER_TOKEN'
-                    )]) {
-                        sh '''
-                            set -e
-                            set +x
-                            export DOCKER_CONFIG="$(mktemp -d)"
-                            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-
-                            printf '%s' "$DOCKER_TOKEN" | docker login dhi.io -u "$DOCKER_USER" --password-stdin
-                            docker pull dhi.io/mysql:8.4
-                            docker build -t "$MYSQL_IMAGE" .
-                            docker logout dhi.io
-                        '''
-                    }
-                }
-            }
-        }
-
-        stage('Deploy MySQL') {
+        stage('Deploy MySQL Kubernetes') {
             steps {
                 sh '''
                     set -e
-                    set +x
 
-                    docker network inspect devops-network >/dev/null 2>&1 || docker network create devops-network
+                    kubectl get secret mysql-secret -n devops
 
-                    docker volume create devops-mysql-data
+                    kubectl apply \
+                        -f k8s-app/mysql/configmap.yaml \
+                        -f k8s-app/mysql/pv.yaml \
+                        -f k8s-app/mysql/pvc.yaml \
+                        -f k8s-app/mysql/service.yaml \
+                        -f k8s-app/mysql/deployment.yaml
 
-                    if docker container inspect mysql >/dev/null 2>&1; then
-                        docker start mysql
-                    else
-                        docker run -d \
-                            --name mysql \
-                            --network devops-network \
-                            -e MYSQL_ROOT_PASSWORD=root \
-                            -v devops-mysql-data:/var/lib/mysql \
-                            "$MYSQL_IMAGE"
-                    fi
-
-                    for i in $(seq 1 60); do
-
-                        if docker exec mysql mysql -u root -proot -e "SELECT 1" >/dev/null 2>&1; then
-
-                            docker exec mysql mysql -u root -proot -e "
-                                CREATE DATABASE IF NOT EXISTS test_db;
-                                CREATE USER IF NOT EXISTS 'devops'@'%' IDENTIFIED BY 'devops123';
-                                GRANT ALL PRIVILEGES ON test_db.* TO 'devops'@'%';
-                                FLUSH PRIVILEGES;
-                            "
-
-                            if docker exec mysql mysql \
-                                -h 127.0.0.1 \
-                                -u devops -pdevops123 \
-                                test_db -e "SELECT 1"; then
-
-                                echo "MySQL is ready"
-                                exit 0
-                            fi
-                        fi
-
-                        sleep 2
-                    done
-
-                    docker logs mysql
-                    exit 1
+                    kubectl rollout status deployment/mysql \
+                        -n devops --timeout=300s
                 '''
             }
         }
 
-        stage('Remove Old Backend') {
+        stage('Deploy Backend Kubernetes') {
             steps {
                 sh '''
-                    if docker container inspect backend-app >/dev/null 2>&1; then
-                        docker stop backend-app
-                        docker rm backend-app
-                    fi
+                    set -eu
+
+                    TMPDIR_K8S="$(mktemp -d)"
+                    trap 'rm -rf "$TMPDIR_K8S"' EXIT
+
+                    sed \
+                      -e "s|image: rim-backend:k8s|image: $BACKEND_IMAGE:$IMAGE_TAG|" \
+                      -e 's/imagePullPolicy: Never/imagePullPolicy: IfNotPresent/' \
+                      k8s-app/backend/deployment.yaml \
+                      > "$TMPDIR_K8S/backend.yaml"
+
+                    kubectl patch --local \
+                      -f "$TMPDIR_K8S/backend.yaml" \
+                      --type=merge \
+                      -p '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"dockerhub-pull"}]}}}}' \
+                      -o yaml > "$TMPDIR_K8S/backend-final.yaml"
+
+                    kubectl apply \
+                        -f k8s-app/backend/configmap.yaml \
+                        -f k8s-app/backend/service.yaml \
+                        -f "$TMPDIR_K8S/backend-final.yaml"
+
+                    kubectl rollout status deployment/backend \
+                        -n devops --timeout=300s
                 '''
             }
         }
 
-        stage('Docker Pull Backend') {
-            steps {
-                withCredentials([usernamePassword(
-                    credentialsId: 'dockerhub-credentials',
-                    usernameVariable: 'DOCKER_USER',
-                    passwordVariable: 'DOCKER_TOKEN'
-                )]) {
-                    sh '''
-                        set -e
-                        set +x
-                        export DOCKER_CONFIG="$(mktemp -d)"
-                        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-
-                        printf '%s' "$DOCKER_TOKEN" | docker login -u "$DOCKER_USER" --password-stdin
-                        docker pull "$BACKEND_IMAGE"
-                        docker logout
-                    '''
-                }
-            }
-        }
-
-        stage('Deploy Backend') {
-            steps {
-                sh '''
-                    set +x
-
-                    docker run -d \
-                        --name backend-app \
-                        --network devops-network \
-                        -p 8081:8080 \
-                        -e SERVER_PORT=8080 \
-                        -e SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/test_db \
-                        -e SPRING_DATASOURCE_USERNAME=devops \
-                        -e SPRING_DATASOURCE_PASSWORD=devops123 \
-                        "$BACKEND_IMAGE"
-                '''
-            }
-        }
-
-        stage('Verification & Logs') {
+        stage('Verification Kubernetes') {
             steps {
                 sh '''
-                    for i in $(seq 1 60); do
-
-                        if [ "$(docker inspect -f '{{.State.Running}}' backend-app)" != "true" ]; then
-                            docker logs backend-app
-                            exit 1
-                        fi
-
-                        if docker logs backend-app 2>&1 | grep -q "Started .* in "; then
-
-                            test "$(docker inspect -f '{{.State.Running}}' mysql)" = "true"
-
-                            echo "Deployment successful"
-
-                            docker ps
-                            docker logs backend-app
-
-                            exit 0
-                        fi
-
-                        sleep 2
-                    done
-
-                    docker logs backend-app
-                    exit 1
+                    kubectl get all -n devops
+                    kubectl get pv,pvc -n devops
+                    kubectl logs deployment/backend -n devops --tail=50
                 '''
             }
+        }
+    }
+
+    post {
+        always {
+            junit testResults: 'backend/target/surefire-reports/*.xml',
+                  allowEmptyResults: true
+
+            archiveArtifacts artifacts: 'backend/target/site/jacoco/**',
+                             allowEmptyArchive: true
+        }
+
+        success {
+            echo 'Backend CI/CD SUCCESS'
+        }
+
+        failure {
+            echo 'Backend CI/CD FAILURE'
         }
     }
 }
